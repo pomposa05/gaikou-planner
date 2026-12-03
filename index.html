@@ -1,0 +1,735 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<title>外構打ち合わせ 3Dプランナー</title>
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+<style>
+  html,body{height:100%;margin:0;overflow:hidden;background:#efece6;color:#33322f;font-family:-apple-system,"Hiragino Kaku Gothic ProN","Noto Sans JP",Meiryo,sans-serif}
+  #app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+  .tab{flex:1;padding:12px 4px;font-size:13px;font-weight:700;color:#8a857c;border-bottom:3px solid transparent}
+  .tab.on{color:#2f2e2c;border-color:#2f2e2c}
+  .page{flex:1;min-height:0;display:none}.page.on{display:flex}
+  #p3d{flex-direction:column}
+  #viewer{position:relative;height:56%;flex:none;overflow:hidden}
+  #viewer canvas{display:block;touch-action:none}
+  #panel{flex:1;overflow-y:auto;padding:12px;background:#f7f5f1}
+  @media (orientation:landscape) and (min-width:760px){#p3d{flex-direction:row}#viewer{height:auto;flex:1}#panel{flex:none;width:330px}}
+  .chip{background:rgba(255,255,255,.92);border-radius:999px;padding:8px 11px;font-size:12px;font-weight:700;box-shadow:0 1px 4px rgba(0,0,0,.2);white-space:nowrap}
+  .chip.on{background:#2f2e2c;color:#fff}
+  .seg{display:flex;gap:4px;background:#e6e2da;border-radius:10px;padding:4px}
+  .seg button{flex:1;border-radius:7px;padding:10px 4px;font-size:13px;font-weight:700;color:#6b665e;line-height:1.35}
+  .seg button.on{background:#fff;color:#22211f;box-shadow:0 1px 3px rgba(0,0,0,.18)}
+  .lbl{font-size:11px;font-weight:700;color:#8a857c;margin:12px 0 4px}
+  .field{width:100%;background:#fff;border:1px solid #d6d1c7;border-radius:8px;padding:9px;font-size:16px}
+  .btn{background:#2f2e2c;color:#fff;border-radius:10px;padding:13px;font-weight:700;font-size:14px;text-align:center;cursor:pointer}
+  .btn.sub{background:#fff;color:#2f2e2c;border:1px solid #bdb7ac}
+  #badge{position:fixed;right:6px;bottom:calc(6px + env(safe-area-inset-bottom));z-index:60;background:rgba(40,39,37,.85);color:#fff;font-size:10px;padding:4px 8px;border-radius:6px;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="app">
+  <nav class="flex bg-white shadow-sm" style="z-index:5">
+    <button class="tab on" data-page="p3d">3D打ち合わせ</button>
+    <button class="tab" data-page="prik">RIK作図指示書</button>
+    <button class="tab" data-page="pgal">実写AIパース</button>
+  </nav>
+
+  <section id="p3d" class="page on">
+    <div id="viewer">
+      <div id="loading" class="absolute inset-0 flex items-center justify-center text-sm text-center p-6">3Dを読み込んでいます…<br>（初回はインターネット接続が必要です）</div>
+      <div class="absolute top-2 left-2 right-2 flex justify-end gap-1" id="lights">
+        <button class="chip on" data-light="day">☀️ 昼</button>
+        <button class="chip" data-light="night">🌙 夕景</button>
+      </div>
+      <div class="absolute left-0 right-0 flex justify-center gap-1 px-1" style="bottom:30px" id="views">
+        <button class="chip on" data-view="bird">全体俯瞰</button>
+        <button class="chip" data-view="road">道路正面</button>
+        <button class="chip" data-view="approach">玄関アプローチ</button>
+        <button class="chip" data-view="garden">庭</button>
+      </div>
+    </div>
+    <div id="panel">
+      <label class="btn block">📄 図面・仕様PDFを読み込む<input id="pdf" type="file" accept=".pdf,application/pdf" hidden></label>
+      <div id="pdfBox" hidden>
+        <p id="pdfResult" class="text-xs mt-2 p-2 rounded bg-white" style="white-space:pre-line" role="status"></p>
+        <div id="pdfTools" hidden>
+          <div class="flex items-center gap-2 mt-2 text-sm">
+            <button id="pgPrev" class="chip">◀</button><span id="pgNo" class="flex-1 text-center"></span><button id="pgNext" class="chip">▶</button>
+          </div>
+          <canvas id="pdfCanvas" class="w-full mt-2 rounded border bg-white"></canvas>
+          <label class="flex items-center gap-2 mt-2 text-sm font-bold"><input type="checkbox" id="ulOn" class="w-5 h-5">図面を3Dに重ねる</label>
+          <div id="ulCtl" class="text-xs">
+            <label class="block mt-2">図面の横幅 <b></b>m<input class="w-full" type="range" data-ul="width" min="8" max="60" step="0.1"></label>
+            <label class="block mt-2">回転 <b></b>°<input class="w-full" type="range" data-ul="rot" min="-180" max="180" step="1"></label>
+            <label class="block mt-2">左右位置 <b></b>m<input class="w-full" type="range" data-ul="x" min="-20" max="20" step="0.1"></label>
+            <label class="block mt-2">前後位置 <b></b>m<input class="w-full" type="range" data-ul="z" min="-20" max="20" step="0.1"></label>
+            <label class="block mt-2">濃さ <b></b><input class="w-full" type="range" data-ul="opacity" min="0.1" max="1" step="0.05"></label>
+            <button id="topView" class="chip mt-2">真上から照合</button>
+          </div>
+        </div>
+      </div>
+      <div class="lbl">プラン比較（松竹梅）</div>
+      <div class="seg" data-key="plan">
+        <button data-v="ume">梅<br><small>図面ベース</small></button>
+        <button data-v="take">竹<br><small>標準提案</small></button>
+        <button data-v="matsu">松<br><small>充実提案</small></button>
+      </div>
+      <p id="planNote" class="text-xs mt-1" style="color:#6b665e"></p>
+      <div class="lbl">カーポート規模</div>
+      <div class="seg" data-key="carport"><button data-v="2">2台用</button><button data-v="1">1台用</button></div>
+      <div class="lbl">目隠しフェンス高さ</div>
+      <div class="seg" data-key="fence"><button data-v="2.0">H2.0m</button><button data-v="1.8">H1.8m</button></div>
+      <div class="lbl">庭仕上げ</div>
+      <div class="seg" data-key="garden"><button data-v="soil">真砂土のみ</button><button data-v="turf">人工芝＋真砂土</button></div>
+      <div class="lbl">駐車車両イメージ</div>
+      <div class="seg" data-key="cars"><button data-v="on">表示ON</button><button data-v="off">OFF</button></div>
+      <div class="lbl">物置の屋根付き開放部（現地・図面で要確認）</div>
+      <div class="seg" data-key="shed"><button data-v="south">道路寄り</button><button data-v="north">奥寄り</button></div>
+      <p class="text-xs mt-3 mb-6" style="color:#8a857c">操作：1本指で回転／2本指でズーム・移動（PCはドラッグ・ホイール）</p>
+    </div>
+  </section>
+
+  <section id="prik" class="page overflow-y-auto" style="flex-direction:column">
+    <div class="w-full max-w-2xl mx-auto p-3 pb-10">
+      <div class="lbl">物件名</div><input class="field" data-info="name" placeholder="例：〇〇様邸 外構工事">
+      <div class="grid grid-cols-2 gap-2">
+        <div><div class="lbl">担当者</div><input class="field" data-info="staff"></div>
+        <div><div class="lbl">打合せ日</div><input class="field" type="date" data-info="date"></div>
+      </div>
+      <div class="lbl">希望メーカー／品番メモ</div>
+      <textarea class="field" rows="5" data-info="maker" placeholder="カーポート：&#10;フェンス：&#10;物置：&#10;タイルデッキ：&#10;照明："></textarea>
+      <div class="lbl">打合せメモ・変更要望</div>
+      <textarea class="field" rows="3" data-info="memo"></textarea>
+      <div class="lbl">作図指示テキスト（3Dの選択内容を自動反映）</div>
+      <textarea id="out" class="field" rows="20" readonly style="font-size:12px;line-height:1.6"></textarea>
+      <button id="copy" class="btn w-full mt-2">📋 RIK作図指示テキストをコピー</button>
+      <div class="grid grid-cols-2 gap-2 mt-3">
+        <button id="save" class="btn sub">💾 案件データ保存</button>
+        <label class="btn sub">📂 読込<input id="load" type="file" accept=".json,application/json" hidden></label>
+      </div>
+      <p id="msg" class="text-sm mt-2 text-center font-bold" role="status"></p>
+    </div>
+  </section>
+
+  <section id="pgal" class="page" style="flex-direction:column;background:#22211f;color:#fff">
+    <div id="stage" class="flex-1 min-h-0 relative flex items-center justify-center">
+      <p id="empty" class="text-sm text-center p-6">端末内の実写AIパース画像を選んでください（複数可）</p>
+      <img id="slide" alt="" class="max-w-full max-h-full object-contain" hidden>
+    </div>
+    <div id="caption" class="text-center text-xs py-1"></div>
+    <div id="thumbs" class="flex gap-2 overflow-x-auto px-2 pb-2"></div>
+    <div class="flex gap-2 p-2 pb-8">
+      <button id="prev" class="btn sub flex-1">◀ 前</button>
+      <button id="play" class="btn sub flex-1">▶ 自動</button>
+      <button id="next" class="btn sub flex-1">次 ▶</button>
+      <label class="btn flex-1" style="border:1px solid #fff">画像選択<input id="imgs" type="file" accept="image/*" multiple hidden></label>
+    </div>
+  </section>
+</div>
+<div id="badge">※RIKCAD入力前のラフ案（概算ボリューム・配置確認用）</div>
+
+<script>
+/* ===== 状態・指示書・保存・ギャラリー（3Dが読めなくても動く） ===== */
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const DEFAULT = {plan:'take', carport:'2', fence:'2.0', garden:'soil', cars:'on', shed:'south'};
+const state = {...DEFAULT};
+const info = {name:'', staff:'', date:'', maker:'', memo:''};
+const PLAN = {
+  ume:{label:'梅（図面ベース）', note:'基本仕様のみ。植栽・外構照明なし（夕景は室内窓の発光のみ）。'},
+  take:{label:'竹（標準提案）', note:'梅＋落葉シンボルツリー、足元下草、アプローチ飛び石。外構照明なし。'},
+  matsu:{label:'松（充実提案）', note:'竹＋庭の目隠し植栽・低木・アッパーライト。夕景で照明効果を確認できます。'}
+};
+window.onStateChange = null;
+const UL = {on:false, width:24, rot:0, x:0, z:0, opacity:.55};
+const UL0 = {...UL};
+let pdfRef = '';   // 参照図面名（ページ）
+window.onUnderlay = null;
+
+function buildText(){
+  const s = state, v = x => x.trim() || '（未入力）';
+  const L = [
+    '【RIKCAD 作図指示書】※ラフ案・寸法は概算',
+    '物件名：' + v(info.name),
+    '担当者：' + v(info.staff) + '　打合せ日：' + v(info.date),
+    '選択プラン：' + PLAN[s.plan].label,
+    '',
+    '参照図面：' + (pdfRef || 'なし'),
+    '',
+    '■建物（既存条件）',
+    '・平屋／寄棟屋根（濃灰スレート・瓦棒調）、外壁：白系塗り壁調',
+    '・玄関ドア：濃木目調／ポーチ：グレー磁器質タイル2段',
+    '・庭側 掃き出し窓2箇所、道路・アプローチ側 腰高窓・縦すべり窓',
+    '',
+    '■カースペース・アプローチ',
+    '・カーポート：' + s.carport + '台用、シルバーアルミ柱、スチール折板フラット屋根',
+    '・床：刷毛引きコンクリート＋一部洗出し、目地：グレー砕石' + (s.carport==='1' ? '（床の施工範囲は要確認）' : ''),
+    '・道路境界：前面アスファルト、コンクリート側溝',
+    '',
+    '■物置・フェンス・スクリーン',
+    '・物置：墨色金属製、屋根付き開放スペース＝' + (s.shed==='south'?'道路寄り':'奥寄り') + '（要確認）',
+    '・玄関横スクリーン：チェリー色木目 横格子 H2.0m×W2.0m',
+    '・庭側目隠しフェンス：チェリー色木目＋濃灰 横板張り H' + s.fence + 'm',
+    '・北側（カーポート奥）：シルバーメッシュフェンス H0.8m',
+    '',
+    '■庭・設備',
+    '・タイルデッキ：グレー石目調、2段ステップ',
+    '・庭主面：' + (s.garden==='turf' ? '一部 人工芝＋真砂土敷きならし' : '真砂土敷きならし'),
+    '・家庭菜園：白ピンコロ石縁取り、内部黒土',
+    '・建物外周：グレー砕石敷き',
+    '・エアコン室外機（白）、グレー立水栓＋陶器水受け',
+    '',
+    '■植栽・照明',
+  ];
+  if(s.plan==='ume') L.push('・なし');
+  else {
+    L.push('・玄関横：細めの落葉シンボルツリー1本（樹種未定）', '・足元下草', '・アプローチ飛び石');
+    if(s.plan==='matsu') L.push('・庭側：目隠し植栽、低木（樹種・本数未定）', '・アッパーライト照明（位置・台数・配線要確認）');
+    else L.push('・外構照明：なし');
+  }
+  L.push('', '■希望メーカー／品番メモ', v(info.maker), '', '■打合せメモ・変更要望', v(info.memo), '',
+    '■オペレーターへの注意',
+    '・3Dは敷地 間口16m×奥行14m・道路南側を仮定したモデルです。敷地寸法、方位、建物・各部の配置は実測図／図面を正としてください。',
+    '・車両表示は打合せ用イメージです（3D表示：' + (s.cars==='on'?'ON':'OFF') + '）。');
+  return L.join('\n');
+}
+
+function sync(){
+  $$('.seg[data-key]').forEach(g => [...g.children].forEach(b => b.classList.toggle('on', b.dataset.v === state[g.dataset.key])));
+  $('#planNote').textContent = PLAN[state.plan].note;
+  $('#out').value = buildText();
+  window.onStateChange?.();
+}
+$$('.seg[data-key]').forEach(g => g.addEventListener('click', e => {
+  const b = e.target.closest('button'); if(!b) return;
+  state[g.dataset.key] = b.dataset.v; sync();
+}));
+$$('[data-info]').forEach(el => el.addEventListener('input', () => { info[el.dataset.info] = el.value; $('#out').value = buildText(); }));
+$$('.tab').forEach(t => t.onclick = () => {
+  $$('.tab').forEach(x => x.classList.toggle('on', x===t));
+  $$('.page').forEach(p => p.classList.toggle('on', p.id===t.dataset.page));
+});
+const say = m => { $('#msg').textContent = m; clearTimeout(say.t); say.t = setTimeout(()=>$('#msg').textContent='', 4000); };
+
+$('#copy').onclick = async () => {
+  const ta = $('#out');
+  try { await navigator.clipboard.writeText(ta.value); say('コピーしました'); }
+  catch { ta.focus(); ta.select(); ta.setSelectionRange(0, ta.value.length);
+    say(document.execCommand('copy') ? 'コピーしました' : 'コピーできません。本文を長押しして選択してください'); }
+};
+$('#save').onclick = () => {
+  const blob = new Blob([JSON.stringify({app:'gaikou-planner', version:2, state, info, underlay:UL, pdfRef}, null, 2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (info.name.trim().replace(/[\\/:*?"<>|]/g,'_') || '外構案件') + '.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 2000);
+  say('案件データを保存しました');
+};
+const ALLOWED = {plan:['ume','take','matsu'], carport:['1','2'], fence:['1.8','2.0'], garden:['soil','turf'], cars:['on','off'], shed:['south','north']};
+$('#load').onchange = async e => {
+  const f = e.target.files[0]; if(!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if(d.app !== 'gaikou-planner') throw 0;
+    for(const k in ALLOWED) state[k] = ALLOWED[k].includes(d.state?.[k]) ? d.state[k] : DEFAULT[k];
+    for(const k in info){ info[k] = String(d.info?.[k] ?? ''); $(`[data-info="${k}"]`).value = info[k]; }
+    for(const k in UL0) UL[k] = typeof d.underlay?.[k] === typeof UL0[k] ? d.underlay[k] : UL0[k];
+    pdfRef = String(d.pdfRef ?? ''); syncUL();
+    sync(); say(pdfRef ? '読み込みました（PDF本体は保存されないため、重ねる場合は再度選択）' : '読み込みました');
+  } catch { say('このアプリの案件データではないため読み込めません'); }
+  e.target.value = '';
+};
+
+/* ===== PDF読み込み：文字から仕様を反映＋図面を下敷き表示 ===== */
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/';
+let pdfDoc = null, pdfPage = 1, pdfName = '', renderSeq = 0;
+const loadScript = src => new Promise((ok,ng)=>{ const e=document.createElement('script'); e.src=src; e.onload=ok; e.onerror=ng; document.head.appendChild(e); });
+
+function detectSpec(raw){
+  const lines = raw.normalize('NFKC').split('\n').map(l => l.replace(/\s+/g,' ').trim()).filter(Boolean);
+  const found = [], missing = [];
+  const first = (re, skip) => { for(const l of lines){ if(skip?.test(l)) continue; const m = l.match(re); if(m) return m; } return null; };
+  const set = (label, key, val, text) => { if(val){ if(key) state[key] = val; found.push(`${label}：${text}`); } else missing.push(label); };
+  const cp = first(/カーポート.{0,20}?([12]) ?台/);
+  set('カーポート','carport', cp?.[1], cp && cp[1]+'台用');
+  const fh = first(/(?:目隠し|庭側).{0,6}フェンス.{0,30}?H ?=? ?(2\.0|1\.8|2000|1800)/i) || first(/(?:目隠し|庭側).{0,6}フェンス.{0,30}?高さ.{0,4}?(2\.0|1\.8|2000|1800)/);
+  const h = fh && (/^(2\.0|2000)$/.test(fh[1]) ? '2.0' : '1.8');
+  set('フェンス高さ','fence', h, h && 'H'+h+'m');
+  const turf = first(/人工芝/, /オプション|切替|なし|不要/);
+  set('庭仕上げ','garden', turf && 'turf', '人工芝＋真砂土');
+  const plan = first(/(?:選択|採用|決定)?プラン ?[:：] ?(松|竹|梅)/);
+  set('プラン','plan', plan && {松:'matsu',竹:'take',梅:'ume'}[plan[1]], plan?.[1]);
+  const nm = first(/(?:物件名|工事名|件名) ?[:：] ?(.{2,40})/) || first(/([^ :：、。]{1,12} ?様邸[^ ]{0,12})/);
+  if(nm){ info.name = nm[1].trim(); $('[data-info="name"]').value = info.name; found.push('物件名：'+info.name); } else missing.push('物件名');
+  return {found, missing};
+}
+
+async function renderPage(){
+  const seq = ++renderSeq;
+  const page = await pdfDoc.getPage(pdfPage);
+  const v1 = page.getViewport({scale:1});
+  const vp = page.getViewport({scale: 2048 / Math.max(v1.width, v1.height)});
+  const off = document.createElement('canvas'); off.width = vp.width; off.height = vp.height;
+  await page.render({canvasContext: off.getContext('2d'), viewport: vp}).promise;
+  if(seq !== renderSeq) return;
+  const c = $('#pdfCanvas'); c.width = off.width; c.height = off.height; c.getContext('2d').drawImage(off,0,0);
+  $('#pgNo').textContent = `${pdfPage} / ${pdfDoc.numPages} ページ`;
+  pdfRef = `${pdfName}（${pdfPage}ページ）`; $('#out').value = buildText();
+  window.onUnderlay?.(true);
+}
+
+$('#pdf').onchange = async e => {
+  const f = e.target.files[0]; if(!f) return;
+  const box = $('#pdfResult'); $('#pdfBox').hidden = false; box.textContent = 'PDFを読み込んでいます…';
+  try {
+    if(!window.pdfjsLib){ await loadScript(PDFJS+'build/pdf.min.js'); pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS+'build/pdf.worker.min.js'; }
+    const doc = await pdfjsLib.getDocument({data: new Uint8Array(await f.arrayBuffer()), cMapUrl: PDFJS+'cmaps/', cMapPacked: true}).promise;
+    let text = '';
+    for(let i=1; i<=Math.min(doc.numPages,20); i++){
+      const tc = await (await doc.getPage(i)).getTextContent();
+      text += tc.items.map(t => t.str + (t.hasEOL ? '\n' : '')).join('') + '\n';
+    }
+    pdfDoc = doc; pdfPage = 1; pdfName = f.name; $('#pdfTools').hidden = false;
+    if(!text.trim()) box.textContent = '文字情報のないPDF（スキャン等）のため、仕様は自動反映していません。下で手動選択してください。';
+    else {
+      const r = detectSpec(text);
+      box.textContent = (r.found.length ? '✅ 反映した項目\n' + r.found.join('\n') : '反映できる項目は見つかりませんでした') +
+        (r.missing.length ? '\n\n— 読み取れず変更していない項目：' + r.missing.join('、') : '') +
+        '\n※必ず図面と見比べて確認してください。建物形状・配置は自動では変わりません。';
+    }
+    sync(); await renderPage();
+  } catch(err) {
+    console.warn(err); box.textContent = 'PDFを読み込めませんでした（通信環境、パスワード保護、ファイル破損を確認してください）';
+  }
+  e.target.value = '';
+};
+$('#pgPrev').onclick = () => { if(pdfDoc && pdfPage>1){ pdfPage--; renderPage(); } };
+$('#pgNext').onclick = () => { if(pdfDoc && pdfPage<pdfDoc.numPages){ pdfPage++; renderPage(); } };
+function syncUL(){
+  $('#ulOn').checked = UL.on;
+  $$('[data-ul]').forEach(el => { el.value = UL[el.dataset.ul]; el.parentElement.querySelector('b').textContent = UL[el.dataset.ul]; });
+  window.onUnderlay?.(false);
+}
+$('#ulOn').onchange = e => { UL.on = e.target.checked; window.onUnderlay?.(false); };
+$$('[data-ul]').forEach(el => el.oninput = () => { UL[el.dataset.ul] = Number(el.value); el.parentElement.querySelector('b').textContent = el.value; window.onUnderlay?.(false); });
+syncUL();
+
+let pics = [], cur = 0, timer = null;
+function show(i){
+  if(!pics.length) return;
+  cur = (i + pics.length) % pics.length;
+  $('#slide').src = pics[cur].url; $('#slide').hidden = false; $('#empty').hidden = true;
+  $('#caption').textContent = `${cur+1} / ${pics.length}　${pics[cur].name}`;
+  [...$('#thumbs').children].forEach((t,n)=> t.style.outline = n===cur ? '2px solid #fff' : 'none');
+}
+function stop(){ clearInterval(timer); timer = null; $('#play').textContent = '▶ 自動'; }
+$('#imgs').onchange = e => {
+  if(!e.target.files.length) return;
+  stop(); pics.forEach(p => URL.revokeObjectURL(p.url));
+  pics = [...e.target.files].sort((a,b)=>a.name.localeCompare(b.name,'ja',{numeric:true})).map(f => ({name:f.name, url:URL.createObjectURL(f)}));
+  $('#thumbs').innerHTML = '';
+  pics.forEach((p,i) => { const t = new Image(); t.src = p.url; t.style.cssText='height:48px;width:68px;object-fit:cover;border-radius:4px;flex:none;margin:2px'; t.onclick=()=>show(i); $('#thumbs').appendChild(t); });
+  show(0);
+};
+$('#prev').onclick = () => { stop(); show(cur-1); };
+$('#next').onclick = () => { stop(); show(cur+1); };
+$('#play').onclick = () => { if(timer) return stop(); if(pics.length<2) return; timer = setInterval(()=>show(cur+1), 4000); $('#play').textContent = '■ 停止'; };
+let sx = null;
+$('#stage').addEventListener('pointerdown', e => sx = e.clientX);
+$('#stage').addEventListener('pointerup', e => { if(sx!==null && Math.abs(e.clientX-sx)>40){ stop(); show(cur + (e.clientX<sx?1:-1)); } sx=null; });
+sync();
+setTimeout(()=>{ const l=$('#loading'); if(l) l.innerHTML='3Dを読み込めません。通信環境を確認して再読み込みしてください。'; }, 15000);
+</script>
+
+<script type="module">
+/* ===== 3Dモデル  座標：x=東(+)、z=道路側/南(+)、単位m ===== */
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const viewer = document.getElementById('viewer');
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+viewer.prepend(renderer.domElement);
+document.getElementById('loading').remove();
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.minDistance = 3; controls.maxDistance = 60;
+controls.maxPolarAngle = Math.PI/2 - 0.04;
+
+/* ---------- プロシージャルテクスチャ ---------- */
+let seed = 7; const rnd = () => (seed = (seed*16807) % 2147483647) / 2147483647;
+function canvasTex(draw, size=256){
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  draw(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+const speckle = (base, cols, n, r1, r2) => (g,s) => {
+  g.fillStyle = base; g.fillRect(0,0,s,s);
+  for(let i=0;i<n;i++){ g.fillStyle = cols[rnd()*cols.length|0]; g.beginPath();
+    g.ellipse(rnd()*s, rnd()*s, r1+rnd()*(r2-r1), r1+rnd()*(r2-r1)*.7, rnd()*3, 0, 7); g.fill(); }
+};
+const wood = (base, dark, light) => (g,s) => {
+  g.fillStyle = base; g.fillRect(0,0,s,s);
+  for(let i=0;i<170;i++){ g.strokeStyle = rnd()<.6?dark:light; g.lineWidth = .5+rnd()*2; g.globalAlpha=.25+rnd()*.45;
+    const y=rnd()*s, a=rnd()*6, p=rnd()*6; g.beginPath();
+    for(let x=0;x<=s;x+=8) g.lineTo(x, y+Math.sin(x/s*6.28+p)*a); g.stroke(); }
+  g.globalAlpha=1;
+};
+const tile = (base, joint, n) => (g,s) => {
+  speckle(base, ['#ffffff22','#00000018','#ffffff12'], 900, 1, 5)(g,s);
+  g.strokeStyle = joint; g.lineWidth = 3;
+  for(let i=0;i<=n;i++){ const p=i*s/n; g.beginPath(); g.moveTo(p,0); g.lineTo(p,s); g.moveTo(0,p); g.lineTo(s,p); g.stroke(); }
+};
+const TEX = {
+  stucco: canvasTex(speckle('#eeebe4', ['#ffffff','#dcd8cf','#e6e2da','#d3cfc6'], 4200, .6, 2.2)),
+  roof: canvasTex((g,s)=>{ g.fillStyle='#4a4c4f'; g.fillRect(0,0,s,s);
+    for(let x=0;x<s;x+=32){ g.fillStyle='#2e3033'; g.fillRect(x,0,4,s); g.fillStyle='#65686c'; g.fillRect(x+4,0,3,s); }
+    g.fillStyle='#0003'; for(let y=0;y<s;y+=64) g.fillRect(0,y,s,2); }),
+  cherry: canvasTex(wood('#9a5434', '#5f2b17', '#bd7650')),
+  door: canvasTex(wood('#4a2e20', '#251409', '#6b4632')),
+  tile: canvasTex(tile('#9b9d9e', '#6f7071', 2)),
+  porch: canvasTex(tile('#85878a', '#5c5e60', 4)),
+  gravel: canvasTex(speckle('#8d8c89', ['#b9b8b4','#6c6b68','#9d9b96','#d0cec9','#55544f'], 1500, 1.5, 5)),
+  masado: canvasTex(speckle('#c3a67c', ['#d6bd93','#a98d65','#b89a70','#e0cba5','#8f7653'], 3500, .6, 2.4)),
+  concrete: canvasTex((g,s)=>{ speckle('#bdbbb5', ['#c8c6c0','#aeaca6'], 1800, .5, 1.6)(g,s);
+    for(let y=0;y<s;y+=3){ g.fillStyle = rnd()<.5?'#ffffff20':'#00000014'; g.fillRect(0,y,s,1); } }),
+  arai: canvasTex(speckle('#a59f94', ['#6e675c','#d8d0c0','#8b8174','#4f4a42','#c1b7a4'], 2600, 1, 3)),
+  asphalt: canvasTex(speckle('#4b4c4e', ['#66676a','#38393b','#7a7b7d'], 2500, .5, 1.8)),
+  soil: canvasTex(speckle('#33261c', ['#4a3829','#1f160f','#5b4632'], 2200, 1, 3.5)),
+  turf: canvasTex((g,s)=>{ g.fillStyle='#5f8a3c'; g.fillRect(0,0,s,s);
+    for(let i=0;i<5000;i++){ g.strokeStyle=['#7aa84a','#4c7330','#8fb85c','#6b9640'][rnd()*4|0]; const x=rnd()*s,y=rnd()*s;
+      g.beginPath(); g.moveTo(x,y); g.lineTo(x+rnd()*4-2,y-3-rnd()*5); g.stroke(); } }),
+};
+const std = (o) => new THREE.MeshStandardMaterial({roughness:.85, metalness:0, ...o});
+const M = {
+  white: std({color:'#f1f0ec', roughness:.5}), silver: std({color:'#c4c8cb', metalness:.55, roughness:.35}),
+  sumi: std({color:'#35373a', metalness:.35, roughness:.55}), sumi2: std({color:'#2a2c2e'}),
+  dgray: std({color:'#4d4f52'}), gray: std({color:'#96989a'}), curb: std({color:'#b6b4ae'}),
+  cherry: std({map:TEX.cherry, roughness:.65}), door: std({map:TEX.door, roughness:.55}),
+  pinkoro: std({color:'#e9e6de'}), ceramic: std({color:'#e4e0d6', roughness:.25}),
+  leaf: std({color:'#6f9250', flatShading:true}), leaf2: std({color:'#4d7240', flatShading:true}), leaf3: std({color:'#93a95a', flatShading:true}),
+  trunk: std({color:'#6d5c4a'}), glass: std({color:'#59707f', roughness:.1, metalness:.4, emissive:'#ffb65c', emissiveIntensity:0}),
+  lamp: std({color:'#333333', emissive:'#ffcf80', emissiveIntensity:0}),
+};
+const texMat = {};
+function surf(name, w, d, scale){   // 実寸に合わせてタイリング
+  const key = name+w+'_'+d;
+  if(!texMat[key]){ const t = TEX[name].clone(); t.repeat.set(w/scale, d/scale); t.needsUpdate = true; texMat[key] = std({map:t, roughness:.92}); }
+  return texMat[key];
+}
+function box(parent, w,h,d, mat, x,y,z){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat);
+  m.position.set(x,y,z); m.castShadow = h>.05; m.receiveShadow = true; parent.add(m); return m;
+}
+// 地面材：中心(x,z)、上面高さtop
+const ground = (p,name,x,z,w,d,top,scale=1) => box(p, w, .04, d, surf(name,w,d,scale), x, top-.02, z);
+const grp = (parent=scene) => { const g = new THREE.Group(); parent.add(g); return g; };
+
+/* ---------- 敷地・道路・舗装 ---------- */
+const base = grp();
+box(base, 90, .2, 80, std({color:'#a9a795'}), 0, -.16, 0);
+ground(base,'asphalt', 0, 9.8, 90, 5, -.01, 2);
+for(let x=-30;x<=30;x+=3) box(base, 1.4,.01,.1, M.white, x,0,9.9);
+box(base, 90,.06,.34, M.curb, 0,.0,7.15);                       // 側溝
+for(let x=-20;x<=20;x+=.6) box(base, .03,.012,.2, M.sumi2, x,.032,7.15);
+ground(base,'masado', 0, 0, 16, 14, .005, 2);                    // 敷地下地
+ground(base,'gravel', -5.8, 3.8, 4.4, 6.4, .02, 1);              // 駐車場下地(目地砕石)
+ground(base,'gravel', -2.2, 3.8, 2.8, 6.4, .019, 1);
+// 刷毛引きコンクリート（目地=砕石が見える）
+for(const [x,w] of [[-6.5,2.75],[-3.67,2.75]]) for(const [z,d] of [[2.05,2.75],[5.52,2.9]]) ground(base,'concrete', x, z, w, d, .035, 1.5);
+ground(base,'arai', -5.085, 3.8, .06+.2, 6.3, .037, .8);         // 洗出しライン
+ground(base,'arai', -1.55, 4.75, 1.4, 4.5, .036, .8);            // アプローチ
+ground(base,'gravel', 1.25, -1.75, 10.7, 7.7, .024, 1);          // 建物外周砕石
+
+/* ---------- 建物 ---------- */
+const H = {x0:-3.4, x1:5.4, z0:-4.9, z1:1.0, fl:.4, top:3.1};
+const house = grp();
+const hw = H.x1-H.x0, hd = H.z1-H.z0, hx = (H.x0+H.x1)/2, hz = (H.z0+H.z1)/2;
+box(house, hw-.04, H.fl, hd-.04, M.gray, hx, H.fl/2, hz);
+box(house, hw, H.top-H.fl, hd, surf('stucco',hw,2.7,1.2), hx, (H.top+H.fl)/2, hz);
+(function hipRoof(){
+  const o=.55, x0=H.x0-o, x1=H.x1+o, z0=H.z0-o, z1=H.z1+o, y=H.top, ry=y+1.45, half=(z1-z0)/2, zm=(z0+z1)/2;
+  const A=[x0,y,z1], B=[x1,y,z1], C=[x1,y,z0], D=[x0,y,z0], R=[x0+half,ry,zm], S=[x1-half,ry,zm];
+  const pos=[], uv=[];
+  const tri=(a,b,c,axis)=>[a,b,c].forEach(p=>{ pos.push(...p); uv.push((axis==='x'?p[0]:p[2])/2.4, (p[1]-y)/1.2); });
+  tri(A,B,S,'x'); tri(A,S,R,'x'); tri(C,D,R,'x'); tri(C,R,S,'x'); tri(B,C,S,'z'); tri(D,A,R,'z');
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv,2)); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, std({map:TEX.roof, roughness:.6, metalness:.2, side:THREE.DoubleSide}));
+  m.castShadow = m.receiveShadow = true; house.add(m);
+  box(house, x1-x0,.16,z1-z0, M.dgray, hx, y-.05, zm);          // 軒・鼻隠し
+  box(house, S[0]-R[0]+.2,.1,.18, M.sumi2, (R[0]+S[0])/2, ry+.03, zm); // 棟
+})();
+// 窓：south面(face='s')／east面('e')
+function win(face, pos, bottom, w, h, split=2){
+  const g = grp(house);
+  if(face==='s') g.position.set(pos, 0, H.z1); else { g.position.set(H.x1, 0, pos); g.rotation.y = Math.PI/2; }
+  box(g, w+.12, h+.12, .08, M.sumi, 0, bottom+h/2, .02);
+  const pane = box(g, w, h, .02, M.glass, 0, bottom+h/2, .06); pane.castShadow=false;
+  for(let i=1;i<split;i++) box(g, .05, h, .03, M.sumi, -w/2+i*w/split, bottom+h/2, .08);
+  box(g, w+.2,.05,.14, M.sumi, 0, bottom-.08, .07);
+}
+win('s', 3.35, .45, 2.0, 2.0);      // 掃き出し窓（南面）
+win('e', -.9,  .45, 1.8, 2.0);      // 掃き出し窓（東面）
+win('s', -.1,  1.35, 1.2, .9);      // 腰高窓
+win('s', 1.05, 1.0, .35, 1.4, 1);   // 縦すべり窓
+win('s', -2.95,1.0, .3, 1.4, 1);
+// 玄関
+box(house, 1.2, 2.25, .08, M.sumi, -1.75, H.fl+1.12, H.z1+.02);
+box(house, 1.04, 2.15, .08, M.door, -1.75, H.fl+1.075, H.z1+.05);
+box(house, .05, .7, .06, M.silver, -1.37, H.fl+1.05, H.z1+.12);
+box(house, 2.0, .1, 1.0, M.dgray, -1.75, 2.78, H.z1+.5);         // 庇
+box(house, 2.0, .38, 1.0, surf('porch',2,1,1.2), -1.75, .19, H.z1+.5);
+box(house, 2.4, .19, .4, surf('porch',2.4,.4,1.2), -1.75, .095, H.z1+1.2);
+// 室外機（南面掃き出し窓の横）
+(function ac(){ const g=grp(house); g.position.set(4.95,0,1.28);
+  box(g,.8,.55,.3,M.white,0,.34,0);
+  const f=new THREE.Mesh(new THREE.TorusGeometry(.19,.015,8,24),M.gray); f.position.set(-.12,.34,.16); g.add(f);
+  const c=new THREE.Mesh(new THREE.CircleGeometry(.18,24),M.dgray); c.position.set(-.12,.34,.153); g.add(c);
+  for(const x of [-.28,.28]) box(g,.1,.07,.34,M.dgray,x,.035,0); })();
+
+/* ---------- タイルデッキ・立水栓・菜園 ---------- */
+box(base, 2.7,.36,1.5, surf('tile',2.7,1.5,1.2), 3.25,.18,1.75);
+box(base, 2.7,.18,.34, surf('tile',2.7,.34,1.2), 3.25,.09,2.67);
+box(base, .14,.85,.14, M.gray, 5.75,.43,2.3); box(base, .04,.04,.18, M.silver, 5.75,.7,2.42);
+(function pan(){ const m=new THREE.Mesh(new THREE.CylinderGeometry(.27,.2,.14,24), M.ceramic); m.position.set(5.75,.07,2.62); m.castShadow=true; base.add(m);
+  const i=new THREE.Mesh(new THREE.CircleGeometry(.21,24), M.gray); i.rotation.x=-Math.PI/2; i.position.set(5.75,.142,2.62); base.add(i); })();
+(function veg(){ const x0=5.5,x1=7.4,z0=4.6,z1=6.4;
+  ground(base,'soil',(x0+x1)/2,(z0+z1)/2,x1-x0,z1-z0,.07,.8);
+  const stone=(x,z)=>box(base,.095,.12,.095,M.pinkoro,x,.06,z).rotation.y=(rnd()-.5)*.15;
+  for(let x=x0;x<=x1+.01;x+=.105){ stone(x,z0); stone(x,z1); }
+  for(let z=z0+.105;z<z1-.05;z+=.105){ stone(x0,z); stone(x1,z); }
+  for(let r=0;r<3;r++) box(base,1.5,.07,.2,surf('soil',1.5,.2,.5),(x0+x1)/2,.09,z0+.4+r*.5); })();
+
+/* ---------- オプション：人工芝 ---------- */
+const turf = grp(); ground(turf,'turf', 2.9, 4.65, 3.9, 3.1, .045, 1);
+
+/* ---------- カーポート ---------- */
+function carport(x0,x1){
+  const g=grp(), z0=1.0, z1=6.5, w=x1-x0, cx=(x0+x1)/2;
+  for(const z of [1.6,5.4]){ box(g,.12,2.5,.12,M.silver,x0+.1,1.25,z); box(g,w,.14,.1,M.silver,cx,2.48,z); }
+  for(const x of [x0+.05,x1-.05]) box(g,.1,.18,z1-z0,M.silver,x,2.55,(z0+z1)/2);
+  for(const z of [z0,z1]) box(g,w,.18,.08,M.silver,cx,2.55,z);
+  const n=Math.round(w/.22);
+  const roofMat=std({color:'#b9bec2',metalness:.5,roughness:.42});
+  const roofDark=std({color:'#8f959a',metalness:.5,roughness:.5});
+  for(let i=0;i<n;i++){ const rw=w/n, x=x0+rw*(i+.5); box(g,rw,.03,z1-z0,roofDark,x,2.61,(z0+z1)/2); box(g,rw*.55,.07,z1-z0,roofMat,x,2.65,(z0+z1)/2); }
+  return g;
+}
+const cp2 = carport(-7.85,-2.35), cp1 = carport(-5.2,-2.35);
+
+/* ---------- 車両（約4.4×1.75×1.55m） ---------- */
+function car(color){
+  const g=grp();
+  const body=std({color,metalness:.45,roughness:.32});
+  function profile(pts, width, mat){
+    const s=new THREE.Shape(); pts.forEach((p,i)=> i?s.lineTo(...p):s.moveTo(...p));
+    const geo=new THREE.ExtrudeGeometry(s,{depth:width-.12,bevelEnabled:true,bevelSize:.05,bevelThickness:.06,bevelSegments:3});
+    geo.translate(0,0,-(width-.12)/2); geo.rotateY(-Math.PI/2);
+    const m=new THREE.Mesh(geo,mat); m.castShadow=true; g.add(m);
+  }
+  profile([[-2.15,.35],[2.15,.35],[2.18,.72],[1.9,.9],[-2.1,1.0],[-2.18,.65]], 1.75, body);
+  profile([[-1.75,.98],[1.0,.92],[.4,1.45],[-1.4,1.47]], 1.6, std({color:'#26333d',metalness:.6,roughness:.15}));
+  box(g,1.55,.07,1.65,body,0,1.51,-.52);
+  for(const x of [-.8,.8]) for(const z of [-1.38,1.38]){
+    const t=new THREE.Mesh(new THREE.CylinderGeometry(.33,.33,.24,24),M.sumi2); t.rotation.z=Math.PI/2; t.position.set(x,.36,z); t.castShadow=true; g.add(t);
+    const h=new THREE.Mesh(new THREE.CylinderGeometry(.2,.2,.25,16),M.silver); h.rotation.z=Math.PI/2; h.position.set(x,.36,z); g.add(h);
+  }
+  return g;
+}
+const car1 = car('#d9dcde'); car1.position.set(-3.8,0,3.8);
+const car2 = car('#4a5d73'); car2.position.set(-6.4,0,3.8);
+
+/* ---------- 物置（屋根付き開放部は南北切替） ---------- */
+function shed(openSouth){
+  const g=grp(), x=7.35, len=2.0, open=1.2, zc = openSouth ? -1.7 : -.5, dir = openSouth?1:-1;
+  box(g,.9,2.0,len,M.sumi,x,1.05,zc);
+  for(let z=-len/2+.2; z<len/2; z+=.2) box(g,.015,1.85,.03,M.sumi2,x-.455,1.03,zc+z);
+  box(g,.02,.28,.04,M.silver,x-.47,1.05,zc);
+  const rz = zc + dir*open/2;
+  box(g,1.1,.09,len+open+.1,M.sumi2,x,2.14,rz);
+  const pz = zc + dir*(len/2+open-.05);
+  for(const px of [x-.4,x+.4]) box(g,.07,2.08,.07,M.sumi,px,1.04,pz);
+  return g;
+}
+const shedS = shed(true), shedN = shed(false);
+
+/* ---------- スクリーン・フェンス ---------- */
+// 玄関横スクリーン W2.0×H2.0 横格子
+for(const x of [-.7,.3,1.3]) box(base,.07,2.02,.07,M.sumi,x,1.01,3.35);
+for(let y=.14;y<2.0;y+=.115) box(base,2.0,.07,.035,M.cherry,.3,y,3.4);
+function privacyFence(h){
+  const g=grp();
+  function run(ax,az,bx,bz){
+    const len=Math.hypot(bx-ax,bz-az), s=grp(g);
+    s.position.set((ax+bx)/2,0,(az+bz)/2); s.rotation.y=-Math.atan2(bz-az,bx-ax);
+    const n=Math.ceil(len/1.8);
+    for(let i=0;i<=n;i++) box(s,.08,h,.08,M.sumi,-len/2+len*i/n,h/2,0);
+    const rows=Math.round(h/.15), rh=(h-.06)/rows;
+    for(let i=0;i<rows;i++) box(s,len,rh-.015,.03,(i%4<2)?M.cherry:M.dgray,0,.06+rh*(i+.5),.05);
+  }
+  run(.9,6.9,7.92,6.9); run(7.92,6.9,7.92,-3.2);
+  return g;
+}
+const f20 = privacyFence(2.0), f18 = privacyFence(1.8);
+(function mesh(){ const x0=-7.95,x1=-3.55,z=.55,len=x1-x0;
+  for(let x=x0;x<=x1+.01;x+=len/3) box(base,.05,.82,.05,M.silver,x,.41,z);
+  for(let x=x0;x<x1;x+=.1) box(base,.01,.66,.01,M.silver,x,.45,z);
+  for(const y of [.14,.45,.78]) box(base,len,.02,.02,M.silver,(x0+x1)/2,y,z); })();
+
+/* ---------- 植栽（竹・松） ---------- */
+function blob(p,x,y,z,r,mat,sy=1){
+  const geo=new THREE.IcosahedronGeometry(r,1), a=geo.attributes.position;
+  for(let i=0;i<a.count;i++){ const v=new THREE.Vector3().fromBufferAttribute(a,i);
+    const k=1+Math.sin(v.x*37+v.y*53+v.z*29)*.14; a.setXYZ(i,v.x*k,v.y*k,v.z*k); }
+  geo.computeVertexNormals();
+  const m=new THREE.Mesh(geo,mat); m.position.set(x,y,z); m.scale.y=sy; m.castShadow=true; p.add(m); return m;
+}
+function branch(p,a,b,r){
+  const va=new THREE.Vector3(...a), vb=new THREE.Vector3(...b), d=vb.clone().sub(va);
+  const m=new THREE.Mesh(new THREE.CylinderGeometry(r*.6,r,d.length(),8),M.trunk);
+  m.position.copy(va).addScaledVector(d,.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize()); m.castShadow=true; p.add(m);
+}
+function tree(p,x,z,h){
+  branch(p,[x,0,z],[x+.04,h*.78,z],.055);
+  for(let i=0;i<6;i++){ const y=h*(.42+i*.07), a=i*2.4, ex=x+Math.cos(a)*.38, ez=z+Math.sin(a)*.3;
+    branch(p,[x,y,z],[ex,y+.35,ez],.02);
+    for(let j=0;j<5;j++) blob(p,ex+(rnd()-.5)*.4, y+.35+(rnd()-.3)*.35, ez+(rnd()-.5)*.35, .1+rnd()*.09, j%2?M.leaf:M.leaf3, .75); }
+  for(let j=0;j<8;j++) blob(p,x+(rnd()-.5)*.5,h*(.85+rnd()*.15),z+(rnd()-.5)*.4,.13+rnd()*.08,j%2?M.leaf:M.leaf3,.75);
+}
+const tufts=(p,x,z,rx,rz,n)=>{ for(let i=0;i<n;i++) blob(p,x+(rnd()-.5)*rx,.07,z+(rnd()-.5)*rz,.09+rnd()*.07,i%3?M.leaf2:M.leaf3,.65); };
+const take = grp();
+tree(take, -.35, 4.0, 2.7);
+tufts(take, -.2, 3.95, 1.1, .8, 18); tufts(take, -2.5, 4.9, .3, 3.2, 16);
+[[-1.75,6.55],[-1.4,5.9],[-1.72,5.25],[-1.38,4.6],[-1.7,3.95],[-1.55,3.25]].forEach(([x,z],i)=>{
+  const m=new THREE.Mesh(new THREE.CylinderGeometry(.31,.33,.05,7),std({color:'#6d6e6b',flatShading:true}));
+  m.position.set(x,.055,z); m.rotation.y=i*1.1; m.scale.z=.82; m.receiveShadow=true; take.add(m); });
+const matsu = grp();
+tree(matsu, 1.55, 6.25, 2.5); tree(matsu, 7.35, 3.4, 2.3);
+for(const [x,z] of [[2.4,6.45],[3.0,6.5],[3.6,6.4],[4.5,6.45],[7.45,2.4],[7.4,4.2],[.8,3.9]]){
+  blob(matsu,x,.3,z,.3,M.leaf2,.9); blob(matsu,x+.22,.2,z-.08,.2,M.leaf,.9); }
+tufts(matsu, 3.2, 6.15, 2.8, .3, 22);
+
+/* ---------- 照明（松のアッパーライト） ---------- */
+const lamps = grp(matsu), spots = [];
+for(const [x,z,tx,ty,tz,i] of [[-.1,4.3,-.35,2.4,4.0,18],[.3,3.9,.3,1.6,3.4,10],[1.9,5.95,1.55,2.2,6.25,16],[7.0,3.7,7.35,2.1,3.4,16],[4.1,6.0,4.1,1.8,6.9,14],[-2.5,5.8,-1.6,0,5.2,8]]){
+  box(lamps,.09,.14,.09,M.lamp,x,.07,z);
+  const l=new THREE.SpotLight('#ffbf70',0,7,.65,.7,1.4); l.position.set(x,i===8?1.2:.15,z); l.target.position.set(tx,ty,tz);
+  scene.add(l, l.target); spots.push({l,i});
+}
+const roomLights = [[3.35,1.5,1.7],[5.9,1.5,-.9],[-1.75,2.55,1.7]].map(p=>{ const l=new THREE.PointLight('#ffb060',0,6,1.5); l.position.set(...p); scene.add(l); return l; });
+
+/* ---------- 空・遠景 ---------- */
+function sky(top,mid,bottom){
+  const t=canvasTex((g,s)=>{ const gr=g.createLinearGradient(0,0,0,s); gr.addColorStop(0,top); gr.addColorStop(.55,mid); gr.addColorStop(1,bottom); g.fillStyle=gr; g.fillRect(0,0,s,s); },256);
+  t.wrapS=t.wrapT=THREE.ClampToEdgeWrapping; return t;
+}
+const skyDay = sky('#8fb8dc','#cfe0ec','#eef0ec'), skyNight = sky('#101a33','#3b4568','#b9826a');
+const farMat = std({color:'#b4bcc0'}), farRoof = std({color:'#8f979d'}), farWin = std({color:'#7d8890', emissive:'#ffbe6a', emissiveIntensity:0});
+function farHouse(x,z,w,h){
+  const g=grp(); g.position.set(x,0,z); g.lookAt(0,0,0);
+  box(g,w,h,4,farMat,0,h/2,0).castShadow=false;
+  const r=new THREE.Mesh(new THREE.ConeGeometry(w*.75,1.4,4),farRoof); r.rotation.y=Math.PI/4; r.scale.z=4/w; r.position.y=h+.7; g.add(r);
+  box(g,.9,.7,.05,farWin,-w*.2,h*.5,2.01); box(g,.9,.7,.05,farWin,w*.22,h*.5,2.01);
+}
+for(const [x,z,w,h] of [[-21,-12,6,3],[-11,-20,7,3.2],[1,-23,5.5,4.8],[12,-21,7,3],[22,-12,6,3.4],[25,3,5,3],[-25,3,6,4.6],[-17,22,7,3],[4,26,6,3.2],[20,21,6,4.4]]) farHouse(x,z,w,h);
+
+/* ---------- 光 ---------- */
+const hemi = new THREE.HemisphereLight('#dbeaff','#a8987c',1); scene.add(hemi);
+const sun = new THREE.DirectionalLight('#fff2dc',2); sun.position.set(11,16,12);
+sun.castShadow=true; sun.shadow.mapSize.set(2048,2048); sun.shadow.bias=-.0004; sun.shadow.normalBias=.02;
+Object.assign(sun.shadow.camera,{left:-14,right:14,top:14,bottom:-14,near:1,far:50});
+scene.add(sun);
+let night=false;
+function applyLight(){
+  scene.background = night?skyNight:skyDay;
+  scene.fog = new THREE.Fog(night?'#4a4660':'#dfe6e8', 40, 110);
+  hemi.intensity = night?.55:1.35; hemi.color.set(night?'#7f93c8':'#dbeaff');
+  sun.intensity = night?.35:2.0; sun.color.set(night?'#8ea0d8':'#fff2dc');
+  M.glass.emissiveIntensity = night?.95:0; farWin.emissiveIntensity = night?.6:0;
+  const lit = night && state.plan==='matsu';
+  M.lamp.emissiveIntensity = lit?2:0;
+  spots.forEach(s=> s.l.intensity = lit?s.i:0);
+  roomLights.forEach(l=> l.intensity = night?5:0);
+}
+window.onStateChange = () => {
+  const two = state.carport==='2';
+  cp2.visible=two; cp1.visible=!two;
+  car1.visible = state.cars==='on'; car2.visible = state.cars==='on' && two;
+  f20.visible = state.fence==='2.0'; f18.visible = !f20.visible;
+  turf.visible = state.garden==='turf';
+  take.visible = state.plan!=='ume'; matsu.visible = state.plan==='matsu';
+  shedS.visible = state.shed==='south'; shedN.visible = !shedS.visible;
+  applyLight();
+};
+window.onStateChange();
+document.querySelectorAll('[data-light]').forEach(b=>b.onclick=()=>{
+  night = b.dataset.light==='night';
+  document.querySelectorAll('[data-light]').forEach(x=>x.classList.toggle('on',x===b)); applyLight();
+});
+
+/* ---------- 視点 ---------- */
+const VIEWS = {            // [カメラ位置, 注視点, 縦画面で後退するか]
+  bird:[[11,17,19],[0,0,.5],true],
+  road:[[-1,3.6,18],[0,1.2,1],true],
+  approach:[[-2.1,2.3,10.4],[-1.1,1.1,2.4],false],
+  garden:[[7.3,4.2,8.6],[3.0,.5,2.4],false],
+};
+let tween=null, curView='bird';
+function goView(name, instant){
+  curView=name;
+  const [p,t,fit]=VIEWS[name], target=new THREE.Vector3(...t), pos=new THREE.Vector3(...p);
+  if(fit && camera.aspect<1.25) pos.sub(target).multiplyScalar(Math.min(1.45,1.25/camera.aspect)).add(target);
+  if(instant){ camera.position.copy(pos); controls.target.copy(target); controls.update(); return; }
+  tween={t0:performance.now(), p0:camera.position.clone(), c0:controls.target.clone(), p1:pos, c1:target};
+  document.querySelectorAll('[data-view]').forEach(x=>x.classList.toggle('on',x.dataset.view===name));
+}
+document.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>goView(b.dataset.view));
+controls.addEventListener('start',()=>{ tween=null; });
+/* ---------- 図面の下敷き ---------- */
+const ulMat = new THREE.MeshBasicMaterial({transparent:true, depthTest:false, depthWrite:false, fog:false, toneMapped:false});
+const ulMesh = new THREE.Mesh(new THREE.PlaneGeometry(1,1), ulMat);
+ulMesh.rotation.x = -Math.PI/2; ulMesh.renderOrder = 999; ulMesh.visible = false; scene.add(ulMesh);
+window.onUnderlay = newImage => {
+  const c = document.getElementById('pdfCanvas');
+  if(newImage){ ulMat.map?.dispose(); ulMat.map = new THREE.CanvasTexture(c); ulMat.map.colorSpace = THREE.SRGBColorSpace; ulMat.needsUpdate = true; }
+  ulMesh.visible = UL.on && !!ulMat.map;
+  ulMesh.scale.set(UL.width, UL.width*c.height/c.width, 1);
+  ulMesh.position.set(UL.x, .08, UL.z); ulMesh.rotation.z = THREE.MathUtils.degToRad(UL.rot); ulMat.opacity = UL.opacity;
+};
+document.getElementById('topView').onclick = () => {
+  UL.on = true; document.getElementById('ulOn').checked = true; window.onUnderlay(false);
+  goView('top');
+};
+VIEWS.top = [[0,34,.05],[0,0,0],true];
+
+let first=true;
+new ResizeObserver(()=>{
+  const w=viewer.clientWidth, h=viewer.clientHeight; if(!w||!h) return;
+  renderer.setSize(w,h); camera.aspect=w/h;
+  camera.fov = w/h<1 ? 54 : 42; camera.updateProjectionMatrix();
+  if(first){ goView(curView,true); first=false; }
+}).observe(viewer);
+renderer.setAnimationLoop(now=>{
+  if(!viewer.clientWidth) return;
+  if(tween){ const k=Math.min(1,(now-tween.t0)/900), e=k<.5?4*k*k*k:1-Math.pow(-2*k+2,3)/2;
+    camera.position.lerpVectors(tween.p0,tween.p1,e); controls.target.lerpVectors(tween.c0,tween.c1,e); if(k===1) tween=null; }
+  controls.update(); renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>
